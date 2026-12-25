@@ -1,0 +1,7 @@
+# Enforce LF line endings for shell scripts and repository metadata
+* text=auto eol=lf
+*.sh text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+SHA256SUMS text eol=lf

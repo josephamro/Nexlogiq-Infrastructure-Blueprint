@@ -1,0 +1,11 @@
+# Local logs, secrets, and runtime artifacts
+*.log
+*.bak
+*.tmp
+.env
+.env.*
+secrets/
+*.pem
+*.key
+.DS_Store
+Thumbs.db

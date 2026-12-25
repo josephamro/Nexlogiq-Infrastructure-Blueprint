@@ -1,0 +1,40 @@
+name: Nexlogiq Blueprint CI
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Syntax, ShellCheck, Tests & Integrity
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install verification dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y jq shellcheck openssh-client coreutils
+
+      - name: Verify SHA256SUMS integrity
+        run: sha256sum -c SHA256SUMS
+
+      - name: Run ShellCheck static analysis
+        run: |
+          shellcheck -S warning \
+            lib/common.sh \
+            common/*.sh \
+            core-node/*.sh \
+            core-node/optional/*.sh \
+            monitor-node/*.sh \
+            tests/*.sh
+
+      - name: Run unified verification test suite
+        run: bash ./tests/test_suite.sh

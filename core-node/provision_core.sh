@@ -1,262 +1,318 @@
-#!/bin/bash
-set -euo pipefail
-
+#!/usr/bin/env bash
 # ==============================================================================
-# Nexlogiq AI - Enterprise Zero-Trust Core Node Provisioning
+# Nexlogiq AI Infrastructure Blueprint — Core Node Provisioning Engine
+# File: core-node/provision_core.sh
+# Version: 2.0.0
+# Role: "The Fortress" — Hardened production application node (Coolify / Docker
+#       / Traefik / n8n / AI services) with Phase-1 key-only SSH, Tailscale,
+#       UFW+ufw-docker, CrowdSec IPS, auditd forensics, Monit watchdog, and MOTD.
+# Compatible with: Ubuntu 22.04 / 24.04 LTS & Debian 12 (AMD64 & ARM64)
 # ==============================================================================
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=../lib/common.sh
+source "${REPO_ROOT}/lib/common.sh"
 
-# --- Helper Functions for Verification ---
-verify_command() {
-    if command -v "$1" >/dev/null 2>&1; then echo "[✔] SUCCESS: '$1' is installed."; else echo "[✘] ERROR: '$1' is not installed or not in PATH!"; exit 1; fi
+nexlogiq_init_strict
+
+TARGET_USER="${TARGET_USER:-}"
+SSH_PORT="${SSH_PORT:-}"
+SWAP_GB="${SWAP_SIZE_GB:-auto}"
+DISABLE_IPV6="${NEXLOGIQ_DISABLE_IPV6}"
+ADD_TO_DOCKER_GROUP="${NEXLOGIQ_ADD_TO_DOCKER_GROUP}"
+ALLOW_PUBLIC_WEB="${ALLOW_PUBLIC_WEB:-true}"
+ALLOW_TAILSCALE_DIRECT_UDP="${ALLOW_TAILSCALE_DIRECT_UDP:-true}"
+AUTO_REBOOT="${NEXLOGIQ_AUTO_REBOOT}"
+AUTO_REBOOT_TIME="${AUTO_REBOOT_TIME:-03:00}"
+DOCKER_NO_NEW_PRIVILEGES="${DOCKER_NO_NEW_PRIVILEGES:-false}"
+ADMIN_PASSWORD="${ADMIN_PASSWORD:-}"
+TAILSCALE_AUTHKEY="${TAILSCALE_AUTHKEY:-}"
+
+SKIP_CROWDSEC=0
+NON_INTERACTIVE=0
+DRY_RUN=0
+
+print_banner() {
+    printf "%b" "${C_CYAN}"
+    cat <<'EOF'
+ _   _ _______   ___     ___   ____ ___ ___      _    ___
+| \ | | ____\ \ / / |   / _ \ / ___|_ _/ _ \    / \  |_ _|
+|  \| |  _|  \ V /| |  | | | | |  _ | | | | |  / _ \  | |
+| |\  | |___  | | | |__| |_| | |_| || | |_| | / ___ \ | |
+|_| \_|_____| |_| |_____\___/ \____|___\__\_\/_/   \_\___|
+
+        THE FORTRESS // CORE NODE PROVISIONING ENGINE (v2.0.0)
+EOF
+    printf "%b\n" "${C_RESET}"
 }
-verify_service() {
-    if systemctl is-active --quiet "$1"; then echo "[✔] SUCCESS: Service '$1' is active and running."; else echo "[✘] ERROR: Service '$1' failed to start!"; exit 1; fi
+
+usage() {
+    cat <<EOF
+Usage: sudo bash ./core-node/provision_core.sh [OPTIONS]
+
+Provisions and hardens a Core Node ("The Fortress") running Ubuntu 22.04/24.04
+or Debian 12 (AMD64/ARM64). Supports both CLI flags and environment variables.
+
+Options:
+  --user <NAME>            Non-root admin username (created if missing)
+  --ssh-port <PORT>        Custom SSH port (1-65535; forbids 80,443,2812,3000,3001,9090,9100)
+  --swap-gb <N|auto>       Swap size in GB (0 disables; auto tunes from RAM)
+  --disable-ipv6           Disable IPv6 on non-loopback interfaces & sync UFW IPV6=no
+  --allow-docker-group     Add admin user to docker group (root-equivalent privilege)
+  --no-public-web          Restrict ports 80/443 strictly to tailscale0 instead of public
+  --no-tailscale-udp       Do not open UDP 41641 for direct WireGuard peering
+  --no-auto-reboot         Disable automatic security-update reboots
+  --reboot-time <HH:MM>    Unattended-upgrades reboot time (default: 03:00)
+  --skip-crowdsec          Skip CrowdSec IPS installation
+  --non-interactive        Fail instead of prompting for missing values
+  --dry-run                Validate inputs & print planned phases without modifying host
+  --version                Print version and exit
+  -h, --help               Show this help message and exit
+
+Optional environment variables:
+  ADMIN_PASSWORD               Admin sudo user password (min 12 chars)
+  TAILSCALE_AUTHKEY            Auth key for unattended Tailscale join
+  UFW_DOCKER_URL               Override ufw-docker download URL
+  UFW_DOCKER_SHA256            Required SHA-256 checksum for ufw-docker download
+  ALLOW_UNPINNED_UFW_DOCKER    true|false override (default: false; not recommended)
+  UFW_DOCKER_OFFLINE_FALLBACK  true|false fallback DOCKER-USER rules if offline
+  MONIT_MAILSERVER / MONIT_ALERT_EMAIL
+  AUDITD_IMMUTABLE=true        Lock auditd rules until reboot (-e 2)
+EOF
 }
-# -----------------------------------------
 
-echo "========================================================================"
-echo "  Nexlogiq AI - Core Node Interactive Setup (Military-Grade)"
-echo "========================================================================"
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --user)
+                [[ $# -ge 2 ]] || { log_err "Missing value for --user"; exit 2; }
+                TARGET_USER="$2"; shift 2 ;;
+            --ssh-port)
+                [[ $# -ge 2 ]] || { log_err "Missing value for --ssh-port"; exit 2; }
+                SSH_PORT="$2"; shift 2 ;;
+            --swap-gb)
+                [[ $# -ge 2 ]] || { log_err "Missing value for --swap-gb"; exit 2; }
+                SWAP_GB="$2"; shift 2 ;;
+            --disable-ipv6)
+                DISABLE_IPV6="true"; shift ;;
+            --allow-docker-group)
+                ADD_TO_DOCKER_GROUP="true"; shift ;;
+            --no-public-web)
+                ALLOW_PUBLIC_WEB="false"; shift ;;
+            --no-tailscale-udp)
+                ALLOW_TAILSCALE_DIRECT_UDP="false"; shift ;;
+            --no-auto-reboot)
+                AUTO_REBOOT="false"; shift ;;
+            --reboot-time)
+                [[ $# -ge 2 ]] || { log_err "Missing value for --reboot-time"; exit 2; }
+                AUTO_REBOOT_TIME="$2"; shift 2 ;;
+            --skip-crowdsec)
+                SKIP_CROWDSEC=1; shift ;;
+            --non-interactive)
+                NON_INTERACTIVE=1; shift ;;
+            --dry-run)
+                DRY_RUN=1; shift ;;
+            --version)
+                echo "provision_core.sh v${NEXLOGIQ_BLUEPRINT_VERSION}"; exit 0 ;;
+            -h|--help)
+                usage; exit 0 ;;
+            *)
+                log_err "Unknown option: $1"
+                usage >&2
+                exit 2 ;;
+        esac
+    done
+}
 
-read -p "Enter the new admin username [default: nexlogiq_admin]: " input_user
-USER_NAME=${input_user:-nexlogiq_admin}
-
-read -p "Enter the custom SSH port [default: 2222]: " input_port
-SSH_PORT=${input_port:-2222}
-
-while ! [[ "$SSH_PORT" =~ ^[0-9]+$ ]]; do
-    echo "[ERROR] Invalid port. Must be a number."
-    read -p "Enter the custom SSH port [default: 2222]: " input_port
-    SSH_PORT=${input_port:-2222}
-done
-
-while true; do
-    read -sp "Enter a secure password for user '$USER_NAME': " USER_PASS
-    echo ""
-    read -sp "Confirm password: " USER_PASS_CONFIRM
-    echo ""
-    if [[ -z "$USER_PASS" ]]; then echo "[ERROR] Password cannot be empty."; elif [[ "$USER_PASS" != "$USER_PASS_CONFIRM" ]]; then echo "[ERROR] Passwords mismatch."; else break; fi
-done
-
-echo "========================================================================"
-echo "[INFO] Starting Provisioning with Username: $USER_NAME | SSH Port: $SSH_PORT"
-echo "========================================================================"
-
-if [ "$EUID" -ne 0 ]; then echo "[ERROR] Run as root (sudo)."; exit 1; fi
-
-echo "[INFO] Waiting for background updates to finish (dpkg lock)..."
-while fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1 ; do sleep 3; done
-
-export DEBIAN_FRONTEND=noninteractive
-apt update && apt upgrade -y
-apt install -y curl ufw unattended-upgrades libpam-google-authenticator chrony auditd monit wget
-
-verify_command curl
-verify_command ufw
-
-cat <<EOF > /etc/apt/apt.conf.d/20auto-upgrades
-APT::Periodic::Update-Package-Lists "1";
-APT::Periodic::Unattended-Upgrade "1";
-EOF
-cat <<EOF > /etc/apt/apt.conf.d/50unattended-upgrades
-Unattended-Upgrade::Automatic-Reboot "true";
-Unattended-Upgrade::Automatic-Reboot-Time "03:00";
-EOF
-
-systemctl enable chrony && systemctl start chrony
-verify_service chrony
-
-systemctl enable auditd && systemctl start auditd
-verify_service auditd
-
-echo "[INFO] Configuring Auditd Enterprise Rules..."
-cat <<EOF > /etc/audit/rules.d/nexlogiq.rules
--w /etc/shadow -p wa -k identity_changes
--w /etc/passwd -p wa -k identity_changes
--w /etc/sudoers -p wa -k admin_changes
--w /var/log/auth.log -p wa -k auth_logs
-EOF
-augenrules --load || true
-
-useradd -m -s /bin/bash $USER_NAME
-echo "$USER_NAME:$USER_PASS" | chpasswd
-usermod -aG sudo $USER_NAME
-
-# --- SMART SSH KEY DISCOVERY ---
-echo "[INFO] Searching for existing SSH keys to copy to $USER_NAME..."
-KEY_FOUND=false
-for CHECK_USER in "${SUDO_USER:-}" ubuntu opc debian root; do
-    if [ -n "$CHECK_USER" ] && [ -f "/home/$CHECK_USER/.ssh/authorized_keys" ]; then
-        mkdir -p /home/$USER_NAME/.ssh
-        cp /home/$CHECK_USER/.ssh/authorized_keys /home/$USER_NAME/.ssh/
-        chown -R $USER_NAME:$USER_NAME /home/$USER_NAME/.ssh
-        chmod 700 /home/$USER_NAME/.ssh
-        chmod 600 /home/$USER_NAME/.ssh/authorized_keys
-        echo "[✔] SUCCESS: SSH key automatically copied from user '$CHECK_USER'."
-        KEY_FOUND=true
-        break
-    elif [ "$CHECK_USER" == "root" ] && [ -f "/root/.ssh/authorized_keys" ]; then
-        mkdir -p /home/$USER_NAME/.ssh
-        cp /root/.ssh/authorized_keys /home/$USER_NAME/.ssh/
-        chown -R $USER_NAME:$USER_NAME /home/$USER_NAME/.ssh
-        chmod 700 /home/$USER_NAME/.ssh
-        chmod 600 /home/$USER_NAME/.ssh/authorized_keys
-        echo "[✔] SUCCESS: SSH key automatically copied from 'root'."
-        KEY_FOUND=true
-        break
+preflight() {
+    log_phase "0/11" "Pre-flight Checks & Input Validation"
+    if (( ! DRY_RUN )); then
+        require_root
+        init_logging "provision-core"
+    elif [[ "${EUID}" -ne 0 ]]; then
+        log_warn "Running --dry-run without root (validation mode)."
     fi
-done
+    check_supported_os
 
-if [ "$KEY_FOUND" = false ]; then
-    echo "[✘] WARNING: No existing SSH key found! You MUST add one manually or you will be locked out."
-fi
-# -------------------------------
+    local -a forbidden_ports=(80 443 2812 3000 3001 9090 9100)
 
-echo "[INFO] Installing Docker..."
-curl -fsSL https://get.docker.com | sh
-usermod -aG docker $USER_NAME
-mkdir -p /etc/docker
-cat <<EOF > /etc/docker/daemon.json
-{
-  "log-driver": "json-file",
-  "log-opts": { "max-size": "10m", "max-file": "3" }
+    if [[ -z "${TARGET_USER}" ]]; then
+        (( NON_INTERACTIVE )) && { log_err "--user is required in --non-interactive mode."; exit 2; }
+        prompt_username "Enter non-root admin username" TARGET_USER
+    fi
+    valid_username "${TARGET_USER}" || { log_err "Invalid or reserved username: ${TARGET_USER}"; exit 2; }
+
+    if [[ -z "${SSH_PORT}" ]]; then
+        (( NON_INTERACTIVE )) && { log_err "--ssh-port is required in --non-interactive mode."; exit 2; }
+        prompt_port "Enter custom SSH port (e.g. 2222)" SSH_PORT "${forbidden_ports[@]}"
+    fi
+    valid_port "${SSH_PORT}" "${forbidden_ports[@]}" || \
+        { log_err "Invalid or reserved SSH port '${SSH_PORT}' (cannot conflict with 80,443,2812,3000,3001,9090,9100 or have leading zeros)."; exit 2; }
+
+    valid_reboot_time "${AUTO_REBOOT_TIME}" || { log_err "Invalid --reboot-time '${AUTO_REBOOT_TIME}' (expected HH:MM)."; exit 2; }
+    detect_swap_and_vm_defaults "${SWAP_GB}"
+
+    if [[ -n "${ADMIN_PASSWORD}" ]]; then
+        (( ${#ADMIN_PASSWORD} >= NEXLOGIQ_MIN_PASSWORD_LEN )) || \
+            { log_err "ADMIN_PASSWORD must be >= ${NEXLOGIQ_MIN_PASSWORD_LEN} characters."; exit 2; }
+    elif (( ! DRY_RUN )); then
+        if id "${TARGET_USER}" >/dev/null 2>&1; then
+            log_info "User '${TARGET_USER}' already exists; existing sudo password will be preserved."
+        elif (( NON_INTERACTIVE )); then
+            log_err "ADMIN_PASSWORD env var is required to create '${TARGET_USER}' in --non-interactive mode."
+            exit 2
+        else
+            prompt_double_password "Admin sudo password for ${TARGET_USER}" ADMIN_PASSWORD
+        fi
+    fi
+
+    log_ok "Validated Core Node config: user='${TARGET_USER}', ssh_port='${SSH_PORT}', swap='${DETECTED_SWAP_GB}GB', public_web='${ALLOW_PUBLIC_WEB}', disable_ipv6='${DISABLE_IPV6}'."
 }
+
+configure_firewall_core() {
+    log_phase "7/11" "UFW Default-Deny Firewall & ufw-docker Bypass Seal"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would install ufw-docker, enforce default deny incoming/routed, allow SSH ${SSH_PORT}/tcp, public_web=${ALLOW_PUBLIC_WEB}, ts_udp=${ALLOW_TAILSCALE_DIRECT_UDP}."
+        return 0
+    fi
+
+    ufw default deny incoming >/dev/null
+    ufw default allow outgoing >/dev/null
+    ufw default deny routed >/dev/null
+
+    if [[ "${ALLOW_TAILSCALE_DIRECT_UDP}" == "true" ]]; then
+        ufw allow 41641/udp comment "tailscale-wireguard" >/dev/null
+    fi
+
+    # Temporary SSH ingress on chosen port until operator completes Tailscale-only lockdown
+    ufw allow "${SSH_PORT}/tcp" comment "nexlogiq-ssh-bootstrap" >/dev/null
+    ufw allow in on tailscale0 to any port "${SSH_PORT}" proto tcp comment "nexlogiq-ssh-tailnet" >/dev/null
+
+    # Install ufw-docker BEFORE adding post-DNAT route rules
+    install_ufw_docker
+
+    if [[ "${ALLOW_PUBLIC_WEB}" == "true" ]]; then
+        ufw route allow proto tcp to any port 80 comment "nexlogiq-http-public" >/dev/null
+        ufw route allow proto tcp to any port 443 comment "nexlogiq-https-public" >/dev/null
+    else
+        ufw route allow in on tailscale0 proto tcp to any port 80 comment "nexlogiq-http-tailnet" >/dev/null
+        ufw route allow in on tailscale0 proto tcp to any port 443 comment "nexlogiq-https-tailnet" >/dev/null
+    fi
+
+    ufw --force enable >/dev/null
+    ufw reload >/dev/null
+    log_ok "UFW and ufw-docker active (public_web=${ALLOW_PUBLIC_WEB}, tailscale_udp=${ALLOW_TAILSCALE_DIRECT_UDP})."
+}
+
+print_summary() {
+    printf "\n%b==============================================================================%b\n" "${C_GREEN}" "${C_RESET}"
+    if (( DRY_RUN )); then
+        log_ok "Core Node dry-run completed cleanly. Zero changes were made."
+    else
+        log_ok "Core Node ('The Fortress') provisioned successfully!"
+    fi
+    cat <<EOF
+
+Next Steps:
+  1. Open a NEW terminal and verify key-only SSH login BEFORE closing this session:
+       ssh -p ${SSH_PORT} ${TARGET_USER}@<PUBLIC_OR_TAILSCALE_IP>
+  2. Connect Tailscale (if not yet authenticated):
+       sudo tailscale up --ssh=false
+  3. (Optional) Restrict SSH in your Cloud Firewall (OCI Security List) to your VPN / close port ${SSH_PORT} publicly.
+  4. Enable Phase-2 SSH TOTP MFA (unified script):
+       sudo bash ${REPO_ROOT}/common/enable_mfa.sh --user ${TARGET_USER}
+  5. Enable Zero-Trust node_exporter telemetry bound to tailscale0:
+       sudo bash ${REPO_ROOT}/core-node/enable_telemetry.sh --monitor-ip <MONITOR_TS_IP> --port 9100
+  6. On Monitor Node ("The Watchtower"), register this Core Node:
+       sudo bash ${REPO_ROOT}/monitor-node/add_target.sh --ip <CORE_TS_IP> --port 9100 --alias <ALIAS> --role core --env production
 EOF
-systemctl restart docker
-verify_command docker
-verify_service docker
+    printf "%b==============================================================================%b\n" "${C_GREEN}" "${C_RESET}"
+}
 
-sed -i 's/.*SystemMaxUse=.*/SystemMaxUse=100M/' /etc/systemd/journald.conf
-systemctl restart systemd-journald
+main() {
+    parse_args "$@"
+    print_banner
+    preflight
 
-echo "[INFO] Installing Tailscale & CrowdSec..."
-curl -fsSL https://tailscale.com/install.sh | sh
-verify_command tailscale
-verify_service tailscaled
+    log_phase "1/11" "System Update, Base Tooling, Chrony NTP & Unattended Upgrades"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would install base packages, enable chrony, configure unattended-upgrades (reboot=${AUTO_REBOOT} at ${AUTO_REBOOT_TIME})."
+    else
+        install_base_packages
+        configure_unattended_upgrades "${AUTO_REBOOT_TIME}" "${AUTO_REBOOT}"
+    fi
 
-curl -s https://packagecloud.io/install/repositories/crowdsec/crowdsec/script.deb.sh | bash
-apt install -y crowdsec crowdsec-firewall-bouncer-iptables
-verify_command cscli
-verify_service crowdsec
+    log_phase "2/11" "Admin User Provisioning & Sanitized SSH Key Import"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would ensure '${TARGET_USER}' in sudo and import sanitized authorized_keys."
+    else
+        ensure_admin_user "${TARGET_USER}" "${ADMIN_PASSWORD}" "false"
+        discover_and_install_ssh_keys "${TARGET_USER}"
+    fi
 
-echo "[INFO] Installing CrowdSec Threat Intelligence Collections..."
-cscli collections install crowdsecurity/sshd
-cscli collections install crowdsecurity/linux
-systemctl reload crowdsec || true
+    log_phase "3/11" "Hardware-Aware Swap Allocation (dd method, chmod 600)"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would configure ${DETECTED_SWAP_GB}GB /swapfile using dd (btrfs NOCOW aware)."
+    else
+        configure_swap "${DETECTED_SWAP_GB}"
+    fi
 
-ufw default deny incoming
-ufw allow 80/tcp
-ufw allow 443/tcp
-ufw allow $SSH_PORT/tcp
-ufw allow in on tailscale0
-ufw route allow in on tailscale0
-echo "y" | ufw enable
-if ufw status | grep -qw active; then echo "[✔] SUCCESS: UFW is active."; else echo "[✘] ERROR: UFW is NOT active!"; exit 1; fi
+    log_phase "4/11" "Kernel Tuning, ulimits, UFW IPv6 Sync & journald Cap (100MB)"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would write /etc/sysctl.d/99-nexlogiq.conf (swappiness=${DETECTED_SWAPPINESS}, disable_ipv6=${DISABLE_IPV6}) and journald cap."
+    else
+        configure_sysctl_and_limits "${DETECTED_SWAPPINESS}" "${DETECTED_VFS_CACHE_PRESSURE}" "${DISABLE_IPV6}"
+        configure_journald_limits "100M" "50M" "14day"
+    fi
 
-echo "[INFO] Securing Docker against UFW bypass..."
-wget -O /usr/local/bin/ufw-docker https://github.com/chaifeng/ufw-docker/raw/master/ufw-docker
-chmod +x /usr/local/bin/ufw-docker
-ufw-docker install
-systemctl restart ufw
+    log_phase "5/11" "Docker Engine, Compose v2 & Log Rotation"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would install Docker Engine (dynamic APT repo) & merge /etc/docker/daemon.json (add_to_group=${ADD_TO_DOCKER_GROUP})."
+    else
+        install_docker "${TARGET_USER}" "${ADD_TO_DOCKER_GROUP}" "${DOCKER_NO_NEW_PRIVILEGES}"
+    fi
 
-sed -i "s/^#*Port .*/Port $SSH_PORT/" /etc/ssh/sshd_config
-sed -i "s/^#*PermitRootLogin .*/PermitRootLogin no/" /etc/ssh/sshd_config
-sed -i "s/^#*PasswordAuthentication .*/PasswordAuthentication no/" /etc/ssh/sshd_config
-sed -i "s/^#*ChallengeResponseAuthentication .*/ChallengeResponseAuthentication yes/" /etc/ssh/sshd_config
-sed -i "s/^#*KbdInteractiveAuthentication .*/KbdInteractiveAuthentication yes/" /etc/ssh/sshd_config
+    log_phase "6/11" "Tailscale Mesh VPN (Official APT Repository)"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would install Tailscale via official APT repo and enable tailscaled."
+    else
+        install_tailscale "${TAILSCALE_AUTHKEY}" "$( [[ -n "${TAILSCALE_AUTHKEY}" ]] && echo true || echo false )"
+    fi
 
-if ! grep -q "AuthenticationMethods" /etc/ssh/sshd_config; then echo "AuthenticationMethods publickey,keyboard-interactive" >> /etc/ssh/sshd_config; fi
-if ! grep -q "pam_google_authenticator.so" /etc/pam.d/sshd; then echo "auth required pam_google_authenticator.so nullok" >> /etc/pam.d/sshd; fi
+    configure_firewall_core
 
-cat <<EOF >> /etc/ssh/sshd_config
-# Nexlogiq AI Strict Cryptography
-KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512
-Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com
-MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com
-HostKeyAlgorithms ssh-ed25519,ssh-ed25519-cert-v01@openssh.com
-EOF
+    log_phase "8/11" "Active IPS (CrowdSec + iptables bouncer + journald acquisition)"
+    if (( SKIP_CROWDSEC )); then
+        log_info "CrowdSec skipped (--skip-crowdsec)."
+    elif (( DRY_RUN )); then
+        log_info "[DRY ] Would install CrowdSec via official APT repo, acquis.d journald rule & DOCKER-USER bouncer hook."
+    else
+        install_crowdsec "true"
+    fi
 
-if sshd -t; then echo "[✔] SUCCESS: SSH configuration syntax is valid."; else echo "[✘] ERROR: SSH configuration is broken!"; exit 1; fi
+    log_phase "9/11" "Phase-1 SSH Hardening (00-nexlogiq.conf, sshd -T & ss verification)"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would harden SSH on port ${SSH_PORT} (key-only, modern crypto, disables ssh.socket, rollback-safe)."
+    else
+        configure_ssh_hardened "${TARGET_USER}" "${SSH_PORT}" "" "${TARGET_USER}" "false" "false" "${DISABLE_IPV6}"
+    fi
 
-# --- MODERN UBUNTU SOCKET FIX ---
-echo "[INFO] Applying SSH port changes and fixing systemd sockets..."
-if systemctl is-active --quiet ssh.socket; then
-    systemctl disable --now ssh.socket || true
-    systemctl enable --now ssh.service || true
-fi
-systemctl restart ssh || systemctl restart sshd
-# --------------------------------
+    log_phase "10/11" "Forensic Auditing (auditd) & Self-Healing Watchdog (Monit)"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would load auditd rules and Monit drop-in (profile=core, Docker /_ping check)."
+    else
+        configure_auditd
+        configure_monit "core"
+    fi
 
-cat <<EOF >> /etc/sysctl.conf
-fs.file-max = 2097152
-net.ipv6.conf.all.disable_ipv6 = 1
-net.ipv6.conf.default.disable_ipv6 = 1
-net.ipv4.tcp_syncookies = 1
-net.ipv4.conf.all.rp_filter = 1
-net.ipv4.conf.default.rp_filter = 1
-kernel.dmesg_restrict = 1
-kernel.kptr_restrict = 2
-EOF
+    log_phase "11/11" "Custom Nexlogiq ASCII MOTD Banner"
+    if (( DRY_RUN )); then
+        log_info "[DRY ] Would install /etc/update-motd.d/99-nexlogiq (preserves reboot-required notice)."
+    else
+        configure_motd "CORE NODE" "THE FORTRESS"
+    fi
 
-cat <<EOF >> /etc/security/limits.conf
-* soft nofile 65535
-* hard nofile 65535
-root soft nofile 65535
-root hard nofile 65535
-EOF
+    print_summary
+}
 
-if [ ! -f /swapfile ]; then
-    fallocate -l 8G /swapfile
-    chmod 600 /swapfile
-    mkswap /swapfile && swapon /swapfile
-    echo '/swapfile none swap sw 0 0' >> /etc/fstab
-    echo 'vm.swappiness=10' >> /etc/sysctl.conf
-fi
-
-echo "net.core.default_qdisc=fq" >> /etc/sysctl.conf
-echo "net.ipv4.tcp_congestion_control=bbr" >> /etc/sysctl.conf
-sysctl -p
-
-cat <<EOF >> /etc/monit/monitrc
-set httpd port 2812 and
-    use address localhost
-    allow localhost
-check file passwd with path /etc/passwd
-    if changed sha1 checksum then alert
-check file sshd_config with path /etc/ssh/sshd_config
-    if changed sha1 checksum then alert
-check system \$HOST
-    if cpu usage > 85% for 5 cycles then alert
-    if memory usage > 85% for 5 cycles then alert
-check process docker with pidfile /var/run/docker.pid
-    start program = "/usr/bin/systemctl start docker"
-    stop program = "/usr/bin/systemctl stop docker"
-    if failed host 127.0.0.1 port 2375 type tcp then restart
-EOF
-systemctl restart monit
-verify_service monit
-
-chmod -x /etc/update-motd.d/* 2>/dev/null || true
-cat << 'EOF' > /etc/update-motd.d/99-nexlogiq
-#!/bin/sh
-echo "========================================================================"
-echo "  _   _ _______   ___       ____   _____ _____  ___         /\   |_   _| "
-echo " | \ | |  ___\ \ / / |     / __ \ / ____|_   _|/ _ \       /  \    | |   "
-echo " |  \| | |__  \ V /| |    | |  | | |  __  | | | | | |     / /\ \   | |   "
-echo " | . \` |  __|  > < | |    | |  | | | |_ | | | | | | |    / ____ \  | |   "
-echo " | |\  | |____/ . \| |____| |__| | |__| |_| |_| |_| |   /_/    \_\_| |_  "
-echo " |_| \_|______/_/ \_\______\____/ \_____|____ |\__\_\            |_____| "
-echo "========================================================================"
-echo "[WARNING]  UNAUTHORIZED ACCESS TO THIS SYSTEM IS STRICTLY PROHIBITED."
-echo "[SECURITY] INFRASTRUCTURE HARDENED & PROVISIONED BY NEXLOGIQ AI."
-echo "[AUDIT]    ALL ACTIVITIES ARE LOGGED AND MONITORED (ZERO-TRUST NODE)."
-echo "========================================================================"
-EOF
-chmod +x /etc/update-motd.d/99-nexlogiq
-
-SCRIPT_DIR=$(dirname "$0")
-chmod +x "$SCRIPT_DIR"/*.sh 2>/dev/null || true
-
-echo "[INFO] Core Provisioning complete and verified. Rebooting in 5 seconds..."
-sleep 5
-reboot
+main "$@"
