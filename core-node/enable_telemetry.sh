@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Core Node Telemetry Enabler
 # File: core-node/enable_telemetry.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: Installs prometheus-node-exporter, binds strictly to Core tailscale0 IPv4,
 #       adds systemd tailscaled boot-ordering drop-in, restricts UFW TCP ingress
 #       strictly to the Monitor Node Tailscale IPv4, and verifies zero exposure.

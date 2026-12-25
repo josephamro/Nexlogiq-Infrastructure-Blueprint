@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Unified Verification Test Suite
 # File: tests/test_suite.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Usage: bash ./tests/test_suite.sh
 # ==============================================================================
 set -Eeuo pipefail
@@ -509,6 +509,71 @@ if command -v jq >/dev/null 2>&1; then
     fi
 else
     skip "jq not installed (install jq to run target lifecycle tests)"
+fi
+
+echo "=== 6b. Security Audit & Cloudflare Rule-Pruning Regression Tests ==="
+AUDIT_AWK_EXPR="$(sed -n "s/.*awk '\([^']*\)'.*/\1/p" "${ROOT_DIR}/tests/security_audit.sh" | grep '2375|3000|3001|9090|9100' | head -n1 || true)"
+if [[ -n "${AUDIT_AWK_EXPR}" ]]; then
+    MATCHED_WILDCARDS="$(printf '%s\n' \
+        'LISTEN 0 4096 *:9100 *:*' \
+        'LISTEN 0 4096 :::3000 *:*' \
+        'LISTEN 0 4096 [::]:9090 *:*' \
+        'LISTEN 0 4096 0.0.0.0:2375 *:*' \
+        'LISTEN 0 4096 100.64.0.1:9100 *:*' \
+        'LISTEN 0 4096 127.0.0.1:3000 *:*' \
+        'LISTEN 0 4096 [fd7a:115c:a1e0::1]:9090 *:*' \
+        | awk "${AUDIT_AWK_EXPR}" | wc -l | tr -d ' ')"
+    if [[ "${MATCHED_WILDCARDS}" -eq 4 ]]; then
+        ok "security_audit.sh wildcard regex catches *:9100, :::3000, [::]:9090, 0.0.0.0:2375 and ignores private IPs"
+    else
+        fail "security_audit.sh wildcard regex matched ${MATCHED_WILDCARDS} lines (expected 4)"
+    fi
+else
+    fail "Could not extract wildcard port regex from tests/security_audit.sh"
+fi
+
+CF_TEST_OUT="$(bash -c '
+    set -Eeuo pipefail
+    source "$1"
+    c1="$(canonicalize_cidr "2400:CB00:0000:0000:0000:0000:0000:0000/32")"
+    c2="$(canonicalize_cidr "2400:cb00:1::1/32")"
+    c3="$(canonicalize_cidr "173.245.48.5/20")"
+    c4="$(canonicalize_cidr "::FFFF:192.0.2.1/128")"
+    c5="$(canonicalize_cidr "2001:db8::1")"
+    [[ "${c1}" == "2400:cb00::/32" ]] || { echo "FAIL c1=${c1}"; exit 1; }
+    [[ "${c2}" == "2400:cb00::/32" ]] || { echo "FAIL c2=${c2}"; exit 1; }
+    [[ "${c3}" == "173.245.48.0/20" ]] || { echo "FAIL c3=${c3}"; exit 1; }
+    [[ "${c4}" == "::ffff:192.0.2.1/128" || "${c4}" == "::ffff:c000:201/128" ]] || { echo "FAIL c4=${c4}"; exit 1; }
+    [[ "${c5}" == "2001:db8::1/128" ]] || { echo "FAIL c5=${c5}"; exit 1; }
+
+    # Graceful fallback when python3 is absent
+    c6="$(PATH="/nonexistent" canonicalize_cidr "2400:CB00::/32")"
+    [[ "${c6}" == "2400:cb00::/32" ]] || { echo "FAIL c6=${c6}"; exit 1; }
+
+    sample_ufw="$(cat <<EOF
+Status: active
+
+     To                         Action      From
+     --                         ------      ----
+[ 1] 80/tcp                     ALLOW FWD   173.245.48.0/20            # nexlogiq-cf-http
+[ 2] 443/tcp                    ALLOW FWD   199.27.128.0/21            # nexlogiq-cf-https
+[ 3] 80/tcp                     ALLOW FWD   173.245.48.5/20            # nexlogiq-cf-http
+[ 4] 80/tcp (v6)                ALLOW FWD   2400:CB00:0000:0000:0000:0000:0000:0000/32 # nexlogiq-cf-http-v6
+[ 5] 443/tcp (v6)               ALLOW FWD   2400:cb00:1::1/32          # nexlogiq-cf-https-v6
+[ 6] 443/tcp (v6)               ALLOW FWD   ::FFFF:192.0.2.1/128       # nexlogiq-cf-https-v6
+[ 7] 80/tcp                     ALLOW FWD   Anywhere                   # nexlogiq-http-public
+[ 8] 443/tcp                    ALLOW FWD   Anywhere                   # nexlogiq-https-public
+[ 9] 80/tcp                     ALLOW FWD   malformed                  # nexlogiq-cf-http
+EOF
+)"
+    got="$(compute_stale_ufw_rule_numbers "${sample_ufw}" "173.245.48.0/20" "2400:cb00::/32" "::ffff:192.0.2.1/128" | paste -sd, -)"
+    [[ "${got}" == "9,8,7,2" ]] || { echo "FAIL got=${got} expected=9,8,7,2"; exit 1; }
+    echo "OK"
+' _ "${ROOT_DIR}/core-node/optional/cloudflare_origin_ufw.sh" 2>&1)"
+if [[ "${CF_TEST_OUT}" == "OK" ]]; then
+    ok "cloudflare_origin_ufw.sh canonicalizes IPv4/IPv6 edge cases, falls back without python3, and prunes only stale rules in descending order"
+else
+    fail "cloudflare_origin_ufw.sh helper test failed: ${CF_TEST_OUT}"
 fi
 
 echo "=== 7. Checksum Integrity (SHA256SUMS) ==="

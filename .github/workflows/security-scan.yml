@@ -1,0 +1,90 @@
+name: Nexlogiq Security & Audit Scan (Report-Only)
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1' # Weekly Monday 06:00 UTC
+
+permissions:
+  contents: read
+
+jobs:
+  code-and-secret-scan:
+    name: Secrets, Style & Strict Static Audit
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository (full history for secret scan)
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Install audit tools (shellcheck, shfmt)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck shfmt curl jq tar
+
+      - name: Gitleaks secret scan (full git history)
+        continue-on-error: true
+        run: |
+          GL_VER="$(curl -fsSL https://api.github.com/repos/gitleaks/gitleaks/releases/latest | jq -r '.tag_name' | sed 's/^v//')"
+          echo "Using Gitleaks v${GL_VER}"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GL_VER}/gitleaks_${GL_VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
+          /tmp/gitleaks detect --source . --redact --verbose --no-banner
+
+      - name: ShellCheck strict info-level report
+        continue-on-error: true
+        run: |
+          shellcheck -S info \
+            lib/common.sh \
+            common/*.sh \
+            core-node/*.sh \
+            core-node/optional/*.sh \
+            monitor-node/*.sh \
+            tests/*.sh
+
+      - name: shfmt formatting diff report
+        continue-on-error: true
+        run: |
+          shfmt -d -i 4 \
+            lib/common.sh \
+            common/*.sh \
+            core-node/*.sh \
+            core-node/optional/*.sh \
+            monitor-node/*.sh \
+            tests/*.sh
+
+  trivy-scan:
+    name: Trivy Misconfig & Container Image CVE Scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Trivy
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends wget apt-transport-https gnupg
+          wget -qO - https://aquasecurity.github.io/trivy-repo/deb/public.key | gpg --dearmor | sudo tee /usr/share/keyrings/trivy.gpg > /dev/null
+          echo "deb [signed-by=/usr/share/keyrings/trivy.gpg] https://aquasecurity.github.io/trivy-repo/deb generic main" | sudo tee /etc/apt/sources.list.d/trivy.list
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends trivy
+
+      - name: Trivy repository filesystem & misconfiguration scan
+        continue-on-error: true
+        run: trivy fs --scanners vuln,secret,misconfig --severity MEDIUM,HIGH,CRITICAL --exit-code 0 .
+
+      - name: Trivy scan pinned Monitor Node container images
+        continue-on-error: true
+        run: |
+          PROM_IMG="$(grep -oE 'prom/prometheus:[^"}\$]+' monitor-node/provision_monitor.sh | head -n1)"
+          GRAF_IMG="$(grep -oE 'grafana/grafana:[^"}\$]+' monitor-node/provision_monitor.sh | head -n1)"
+          KUMA_IMG="$(grep -oE 'louislam/uptime-kuma:[^"}\$]+' monitor-node/provision_monitor.sh | head -n1)"
+          for img in "${PROM_IMG}" "${GRAF_IMG}" "${KUMA_IMG}"; do
+            if [[ -n "${img}" ]]; then
+              echo "=== Trivy scanning image: ${img} ==="
+              trivy image --severity HIGH,CRITICAL --ignore-unfixed --exit-code 0 "${img}" || true
+            fi
+          done

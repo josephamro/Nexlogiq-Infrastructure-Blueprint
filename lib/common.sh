@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Unified Shared Library
 # File: lib/common.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: Single source of truth for defensive runtime posture, validation,
 #       APT locking, Tailscale ordering, UFW/ufw-docker rules, CrowdSec IPS,
 #       auditd forensics, Monit watchdog, SSH/PAM hardening, and MOTD.
@@ -19,7 +19,7 @@ if [[ -n "${_NEXLOGIQ_COMMON_LOADED:-}" ]]; then
 fi
 readonly _NEXLOGIQ_COMMON_LOADED=1
 
-readonly NEXLOGIQ_BLUEPRINT_VERSION="2.0.0"
+readonly NEXLOGIQ_BLUEPRINT_VERSION="2.2.3"
 readonly NEXLOGIQ_DEFAULT_SSH_DROPIN="/etc/ssh/sshd_config.d/00-nexlogiq.conf"
 readonly NEXLOGIQ_LEGACY_MONITOR_DROPIN="/etc/ssh/sshd_config.d/00-nexlogiq-hardening.conf"
 readonly NEXLOGIQ_PAM_SSHD="/etc/pam.d/sshd"

@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Monitor Node Provisioning Engine
 # File: monitor-node/provision_monitor.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: "The Watchtower" — Isolated observability & Zero-Trust bastion
 #       (Prometheus + Grafana + Uptime Kuma) strictly over Tailscale mesh VPN.
 #       Built on shared lib/common.sh with:
@@ -62,7 +62,7 @@ print_banner() {
 | |\  | |___  | | | |__| |_| | |_| || | |_| | / ___ \ | |
 |_| \_|_____| |_| |_____\___/ \____|___\__\_\/_/   \_\___|
 
-      THE WATCHTOWER // MONITOR NODE PROVISIONING ENGINE (v2.0.0)
+      THE WATCHTOWER // MONITOR NODE PROVISIONING ENGINE (v2.2.3)
 EOF
     printf "%b\n" "${C_RESET}"
 }

@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Optional Cloudflare Origin Lockdown
 # File: core-node/optional/cloudflare_origin_ufw.sh
-# Version: 2.1.0
+# Version: 2.2.3
 # Role: Restricts public HTTP/HTTPS (80/443 TCP) post-DNAT `ufw route allow`
 #       rules strictly to official Cloudflare edge CIDR ranges so origin IPs
 #       cannot be bypassed directly. Supports clean --revert back to public.
@@ -165,6 +165,80 @@ load_cidrs() {
     printf '%s\n' "${validated[@]}"
 }
 
+canonicalize_cidr() {
+    local raw="${1:-}"
+    raw="${raw//$'\r'/}"
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+    [[ -n "${raw}" ]] || return 1
+
+    # Strip trailing parenthetical annotations like (v6) if accidentally passed
+    raw="${raw%%[[:space:]]*}"
+
+    if command -v python3 >/dev/null 2>&1; then
+        local norm=""
+        if norm="$(python3 - "${raw}" 2>/dev/null <<'PY'
+import ipaddress, sys
+val = sys.argv[1].strip()
+if val.startswith('[') and ']' in val:
+    val = val[1:val.index(']')] + val[val.index(']')+1:]
+net = ipaddress.ip_network(val, strict=False)
+print(str(net))
+PY
+        )" && [[ -n "${norm}" ]]; then
+            printf '%s\n' "${norm}"
+            return 0
+        fi
+    fi
+
+    # Graceful fallback when python3 is absent or input cannot be parsed
+    printf '%s\n' "${raw,,}"
+    return 0
+}
+
+compute_stale_ufw_rule_numbers() {
+    local numbered="${1:-}"
+    shift
+    local -a raw_desired=("$@")
+    local -A desired_cidrs=()
+    local cidr="" canon=""
+    for cidr in "${raw_desired[@]}"; do
+        canon="$(canonicalize_cidr "${cidr}")" || continue
+        [[ -n "${canon}" ]] && desired_cidrs["${canon}"]=1
+    done
+
+    local -a to_delete=()
+    local rule_num=""
+    while IFS= read -r rule_num; do
+        [[ -n "${rule_num}" ]] && to_delete+=("${rule_num}")
+    done < <(matching_tag_rule_numbers "${numbered}" "${PUBLIC_HTTP_TAG}" "${PUBLIC_HTTPS_TAG}")
+
+    local line="" cf_num="" cf_src="" cf_canon=""
+    while IFS= read -r line; do
+        [[ "${line}" =~ ^\[[[:space:]]*([0-9]+)\] ]] || continue
+        cf_num="${BASH_REMATCH[1]}"
+        [[ "${line}" == *"${CF_TAG}"* ]] || continue
+        cf_src="$(awk '{
+            for (i = 1; i <= NF; i++) {
+                if ($i ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\/[0-9]+)?$/) { print $i; exit }
+                if ($i ~ /^[0-9a-fA-F:]*:[0-9a-fA-F:.]*(\/[0-9]+)?$/) { print $i; exit }
+            }
+        }' <<< "${line}")"
+        if [[ -z "${cf_src}" ]]; then
+            to_delete+=("${cf_num}")
+            continue
+        fi
+        cf_canon="$(canonicalize_cidr "${cf_src}")" || cf_canon="${cf_src,,}"
+        if [[ -z "${desired_cidrs[${cf_canon}]:-}" ]]; then
+            to_delete+=("${cf_num}")
+        fi
+    done <<< "${numbered}"
+
+    if (( ${#to_delete[@]} > 0 )); then
+        printf '%s\n' "${to_delete[@]}" | sort -rn -u
+    fi
+}
+
 apply_cloudflare() {
     local raw_v4="" raw_v6=""
     local -a cidrs_v4=() cidrs_v6=()
@@ -175,7 +249,11 @@ apply_cloudflare() {
         mapfile -t cidrs_v6 <<< "${raw_v6}"
     fi
 
-    log_ok "Validated ${#cidrs_v4[@]} Cloudflare IPv4 CIDR(s)${INCLUDE_IPV6:+ and ${#cidrs_v6[@]} IPv6 CIDR(s)}."
+    if (( INCLUDE_IPV6 )); then
+        log_ok "Validated ${#cidrs_v4[@]} Cloudflare IPv4 CIDR(s) and ${#cidrs_v6[@]} IPv6 CIDR(s)."
+    else
+        log_ok "Validated ${#cidrs_v4[@]} Cloudflare IPv4 CIDR(s)."
+    fi
 
     if (( DRY_RUN )); then
         log_info "[DRY ] Would remove rules tagged: ${CF_TAG}, ${PUBLIC_HTTP_TAG}, ${PUBLIC_HTTPS_TAG}"
@@ -207,19 +285,24 @@ apply_cloudflare() {
         done
     fi
 
-    # Remove old public 80/443 rules created by provision_core.sh
+    # Remove old public 80/443 rules and any stale nexlogiq-cf rules not in desired CIDRs
     local numbered="" rule_num="" removed=0
+    local -a desired_list=("${cidrs_v4[@]}")
+    if (( INCLUDE_IPV6 )); then
+        desired_list+=("${cidrs_v6[@]}")
+    fi
+
     numbered="$(ufw status numbered 2>/dev/null || true)"
     while IFS= read -r rule_num; do
         [[ -n "${rule_num}" ]] || continue
         ufw --force delete "${rule_num}" >/dev/null
         removed=$(( removed + 1 ))
-    done < <(matching_tag_rule_numbers "${numbered}" "${PUBLIC_HTTP_TAG}" "${PUBLIC_HTTPS_TAG}")
+    done < <(compute_stale_ufw_rule_numbers "${numbered}" "${desired_list[@]}")
 
     if ufw status 2>/dev/null | grep -q "^Status: active"; then
         ufw reload >/dev/null
     fi
-    log_ok "Origin locked to Cloudflare edge CIDRs (removed ${removed} broad public web rule(s))."
+    log_ok "Origin locked to Cloudflare edge CIDRs (removed ${removed} obsolete/broad web rule(s))."
 }
 
 revert_cloudflare() {
@@ -284,4 +367,6 @@ main() {
     esac
 }
 
-main "$@"
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+    main "$@"
+fi

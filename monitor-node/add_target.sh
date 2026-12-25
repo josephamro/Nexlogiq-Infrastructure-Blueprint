@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Dynamic Prometheus Target Adder
 # File: monitor-node/add_target.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: Atomically adds/updates a scrape target in prometheus/targets/targets.json
 #       using jq + flock + mktemp (zero Prometheus restart via dir bind-mount).
 # ==============================================================================

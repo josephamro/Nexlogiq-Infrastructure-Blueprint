@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Core Node Telemetry Radical Purge
 # File: core-node/disable_telemetry.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: Stops, disables, and purges prometheus-node-exporter, deletes Tailscale
 #       systemd drop-in, removes exact matching TCP UFW rules (never UDP or
 #       comments), and verifies zero lingering listener exposure.

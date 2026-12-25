@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Unified Phase-2 SSH TOTP MFA
 # File: common/enable_mfa.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: Enables Google Authenticator TOTP MFA on BOTH Core Node ("The Fortress")
 #       and Monitor Node ("The Watchtower") using unified 00-nexlogiq.conf.
 #       Default: Key + TOTP (disables @include common-auth).

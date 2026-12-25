@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Defensive Post-Provisioning Audit
 # File: tests/security_audit.sh
-# Version: 2.2.0
+# Version: 2.2.3
 # Role: Read-only defensive security posture audit to run ON a provisioned
 #       Core Node or Monitor Node. Checks SSH/PAM policy, UFW & ufw-docker,
 #       exposed listening sockets, core security services, file permissions,
@@ -162,7 +162,7 @@ check_services_and_listeners() {
 
     if command -v ss >/dev/null 2>&1; then
         local wildcard=""
-        wildcard="$(ss -tlnH 2>/dev/null | awk '$4 ~ /(^|\*|\]:|0\.0\.0\.0:)(2375|3000|3001|9090|9100)$/' || true)"
+        wildcard="$(ss -tlnH 2>/dev/null | awk '$4 ~ /(^|\*:|\[::\]:|:::|0\.0\.0\.0:)(2375|3000|3001|9090|9100)$/' || true)"
         if [[ -z "${wildcard}" ]]; then
             audit_pass "No sensitive ports (2375, 3000, 3001, 9090, 9100) bound to wildcard interfaces"
         else

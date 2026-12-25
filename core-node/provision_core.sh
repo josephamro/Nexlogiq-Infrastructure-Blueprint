@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Core Node Provisioning Engine
 # File: core-node/provision_core.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: "The Fortress" — Hardened production application node (Coolify / Docker
 #       / Traefik / n8n / AI services) with Phase-1 key-only SSH, Tailscale,
 #       UFW+ufw-docker, CrowdSec IPS, auditd forensics, Monit watchdog, and MOTD.
@@ -41,7 +41,7 @@ print_banner() {
 | |\  | |___  | | | |__| |_| | |_| || | |_| | / ___ \ | |
 |_| \_|_____| |_| |_____\___/ \____|___\__\_\/_/   \_\___|
 
-        THE FORTRESS // CORE NODE PROVISIONING ENGINE (v2.0.0)
+        THE FORTRESS // CORE NODE PROVISIONING ENGINE (v2.2.3)
 EOF
     printf "%b\n" "${C_RESET}"
 }

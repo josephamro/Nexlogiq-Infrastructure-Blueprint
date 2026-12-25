@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Optional Coolify Firewall Add-on
 # File: core-node/optional/coolify_firewall.sh
-# Version: 2.1.0
+# Version: 2.2.3
 # Role: Temporarily opens Coolify's direct-IP ports (8000, 6001, 6002 TCP)
 #       strictly on tailscale0 (post-DNAT `ufw route allow`) for initial setup
 #       or troubleshooting, and removes them cleanly once a domain + HTTPS (443)

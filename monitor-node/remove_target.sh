@@ -2,7 +2,7 @@
 # ==============================================================================
 # Nexlogiq AI Infrastructure Blueprint — Interactive Prometheus Target Remover
 # File: monitor-node/remove_target.sh
-# Version: 2.0.0
+# Version: 2.2.3
 # Role: Safely removes targets from prometheus/targets/targets.json via
 #       interactive CLI menu or scripted selectors using jq + flock + mktemp.
 # ==============================================================================
