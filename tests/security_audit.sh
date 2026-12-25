@@ -179,7 +179,7 @@ check_permissions_and_docker() {
         if [[ -n "${home_dir}" && -f "${home_dir}/.google_authenticator" ]]; then
             local ga_mode=""
             ga_mode="$(stat -c '%a' "${home_dir}/.google_authenticator" 2>/dev/null || true)"
-            [[ "${ga_mode}" == "400" ]] && audit_pass "~/.google_authenticator mode is 0400" || audit_fail "~/.google_authenticator mode is '${ga_mode}' (expected 400)"
+            [[ "${ga_mode}" == "400" ]] && audit_pass "${home_dir}/.google_authenticator mode is 0400" || audit_fail "${home_dir}/.google_authenticator mode is '${ga_mode}' (expected 400)"
         fi
 
         if [[ "${PROFILE}" == "monitor" && -n "${home_dir}" ]]; then

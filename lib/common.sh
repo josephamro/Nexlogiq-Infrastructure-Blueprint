@@ -25,16 +25,23 @@ readonly NEXLOGIQ_LEGACY_MONITOR_DROPIN="/etc/ssh/sshd_config.d/00-nexlogiq-hard
 readonly NEXLOGIQ_PAM_SSHD="/etc/pam.d/sshd"
 readonly NEXLOGIQ_SSH_SOCKET_DROPIN="/etc/systemd/system/ssh.socket.d/99-nexlogiq.conf"
 readonly NEXLOGIQ_SSH_SERVICE_DROPIN="/etc/systemd/system/ssh.service.d/10-nexlogiq-tailscale.conf"
+# shellcheck disable=SC2034
 readonly NEXLOGIQ_DOCKER_SERVICE_DROPIN="/etc/systemd/system/docker.service.d/10-nexlogiq-tailscale.conf"
 readonly NEXLOGIQ_WAIT_TS_SCRIPT="/usr/local/lib/nexlogiq/wait-for-tailscale.sh"
 readonly NEXLOGIQ_MIN_PASSWORD_LEN=12
+# shellcheck disable=SC2034
 readonly NEXLOGIQ_PROMETHEUS_UID="65534"
+# shellcheck disable=SC2034
 readonly NEXLOGIQ_PROMETHEUS_GID="65534"
+# shellcheck disable=SC2034
 readonly NEXLOGIQ_GRAFANA_UID="472"
+# shellcheck disable=SC2034
 readonly NEXLOGIQ_GRAFANA_GID="472"
 
 NEXLOGIQ_APT_TIMEOUT_SEC="${NEXLOGIQ_APT_TIMEOUT_SEC:-300}"
+# shellcheck disable=SC2034
 NEXLOGIQ_SWAP_SIZE_GB="${SWAP_SIZE_GB:-auto}"
+# shellcheck disable=SC2034
 NEXLOGIQ_DISABLE_IPV6="${DISABLE_IPV6:-false}"
 NEXLOGIQ_ADD_TO_DOCKER_GROUP="${ADD_TO_DOCKER_GROUP:-false}"
 NEXLOGIQ_UFW_DOCKER_URL="${UFW_DOCKER_URL:-https://raw.githubusercontent.com/chaifeng/ufw-docker/master/ufw-docker}"
@@ -59,12 +66,14 @@ if [[ -t 1 && -z "${NO_COLOR:-}" ]]; then
     C_CYAN='\033[1;36m'
     C_BOLD='\033[1m'
 else
+    # shellcheck disable=SC2034
     C_RESET='' C_BLUE='' C_GREEN='' C_YELLOW='' C_RED='' C_CYAN='' C_BOLD=''
 fi
 
 # Unified cleanup & trap registry
 NEXLOGIQ_CLEANUP_PATHS=()
 NEXLOGIQ_LOCK_FDS=()
+# shellcheck disable=SC2034
 NEXLOGIQ_DRY_RUN=0
 
 nexlogiq_register_cleanup() {
@@ -135,7 +144,8 @@ init_logging() {
     local log_name="$1"
     mkdir -p "${NEXLOGIQ_LOG_DIR}"
     chmod 0750 "${NEXLOGIQ_LOG_DIR}"
-    local log_file="${NEXLOGIQ_LOG_DIR}/${log_name}-$(date +%Y%m%d-%H%M%S).log"
+    local log_file
+    log_file="${NEXLOGIQ_LOG_DIR}/${log_name}-$(date +%Y%m%d-%H%M%S).log"
     touch "${log_file}"
     chmod 0600 "${log_file}"
     exec > >(tee -a "${log_file}") 2>&1
@@ -376,6 +386,7 @@ detect_swap_and_vm_defaults() {
             DETECTED_SWAPPINESS=10
         fi
     fi
+    # shellcheck disable=SC2034
     DETECTED_VFS_CACHE_PRESSURE=50
     log_info "RAM: ${mem_mb} MB | Swap target: ${DETECTED_SWAP_GB} GB | vm.swappiness=${DETECTED_SWAPPINESS}"
 }
@@ -425,6 +436,7 @@ prompt_double_password() {
         fi
         read -r -s -p "Confirm ${label}: " p2; echo
         if [[ "${p1}" == "${p2}" ]]; then
+            # shellcheck disable=SC2034
             out_ref="${p1}"
             unset p1 p2
             return 0

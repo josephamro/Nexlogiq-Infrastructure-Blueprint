@@ -188,10 +188,9 @@ main() {
         die "Aborted MFA enforcement."
     fi
 
-    local sshd_eff eff_port eff_listen eff_auth eff_kbd eff_pw eff_pam
+    local sshd_eff eff_port eff_auth eff_kbd eff_pw eff_pam
     sshd_eff="$(sshd -T)"
     eff_port="$(awk '$1=="port"{print $2}' <<< "${sshd_eff}" | head -n1)"
-    eff_listen="$(awk '$1=="listenaddress"{print $2}' <<< "${sshd_eff}" | head -n1)"
     eff_auth="$(awk '$1=="authenticationmethods"{$1=""; sub(/^ /,""); print}' <<< "${sshd_eff}")"
     eff_kbd="$(awk '$1=="kbdinteractiveauthentication"{print $2}' <<< "${sshd_eff}")"
     eff_pw="$(awk '$1=="passwordauthentication"{print $2}' <<< "${sshd_eff}")"

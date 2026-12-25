@@ -499,7 +499,7 @@ EOF
     chmod 0640 "${OBSERVABILITY_DIR}/docker-compose.yml"
 
     (
-        cd "${OBSERVABILITY_DIR}"
+        cd "${OBSERVABILITY_DIR}" || exit 1
         docker compose config -q
         docker compose up -d
     )
